@@ -371,15 +371,18 @@ def run(task: Annotated[str, Field(description="the goal in plain words, e.g. \"
 
 
 @mcp.tool(annotations=ToolAnnotations(title="Library", readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
-def library(op: Annotated[str, Field(description="list (default) | upload | send")] = "list",
+def library(op: Annotated[str, Field(description="list (default) | upload | send | camera")] = "list",
             path: Annotated[str, Field(description="upload: a local file to add - photo (.jpg .png .webp .heic), video (.mp4 .mov), document (.pdf .txt .csv .md .json .docx .xlsx .zip) or .apk; photo 25 MB, video 200 MB, document 50 MB, apk 300 MB")] = "",
             kind: Annotated[str, Field(description="list: only this kind - image | video | doc | apk (empty = all)")] = "",
             ids: Annotated[str, Field(description="send: library ids, comma-separated")] = "",
-            devices: Annotated[str, Field(description="send: devices to copy the files to (names, labels or numbers)")] = "",
+            devices: Annotated[str, Field(description="send: devices to copy the files to (names, labels or numbers); camera: one device")] = "",
+            mode: Annotated[str, Field(description="camera: scan (default - picture in the middle of the frame, best for QR codes) | fit | fill | off (remove the picture)")] = "scan",
             ctx: Optional[Context] = None) -> Dict[str, Any]:
     """The user's Library on Clousd: every file they want on their phones lives here once (photos, videos, documents, apps)
     and is used by id. op=list shows it; op=upload adds a local file and returns its id; op=send copies files to phones
-    right away (photos and videos into the gallery as if taken there, documents into Downloads, apks installed). For a
+    right away (photos and videos into the gallery as if taken there, documents into Downloads, apks installed);
+    op=camera shows one picture (ids) to a phone's camera instead of its usual scene, so an app on the phone can scan
+    a QR code or see a photo (mode=off removes it). For a
     task that needs a file, prefer run(files=...) - the file is placed on the phone before the first step."""
     _use(ctx)
     try:
@@ -397,6 +400,14 @@ def library(op: Annotated[str, Field(description="list (default) | upload | send
             if not fids or not names:
                 return {"error": "send: ids and devices are required"}
             return c.send_media(fids, names)
+        if op == "camera":
+            fids = [int(x) for x in ids.split(",") if x.strip().isdigit()]
+            names = _devs(devices)
+            if not names:
+                return {"error": "camera: devices is required"}
+            if mode == "off":
+                return c.camera_picture(names[0], off=True)
+            return c.camera_picture(names[0], fids[0] if fids else None, mode or "scan")
         return {"files": c.media(kind)}
     except (ClousdError, ValueError, OSError) as e:
         return {"error": _err(e)}

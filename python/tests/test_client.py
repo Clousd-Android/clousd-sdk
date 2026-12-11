@@ -88,6 +88,8 @@ class Fake(BaseHTTPRequestHandler):
             if body["op"] == "screen_text":
                 return self._send(200, {"ok": True, "texts": ["Settings", "Wi-Fi"]})
             return self._send(200, {"ok": True, "output": "done " + body["op"]})
+        if p == "/v1/media/camera":
+            return self._send(200, {"ok": True, "camera": {"on": bool(body.get("id")), "mode": body.get("mode", ""), "media": body.get("id", 0)}})
         if p == "/v1/devices":
             return self._send(202, {"ok": True, "name": "t1", "kind": body.get("kind", "cloud"), "state": "starting"})
         if p == "/v1/devices/t1/act":
@@ -196,6 +198,15 @@ class ClientTest(unittest.TestCase):
         self.assertEqual(Fake.calls[-1][2], {"op": "text", "text": "こんにちは"})
         with self.assertRaises(ValueError):
             self.c.device("t1").type("two\nlines")
+
+    def test_camera_picture(self):
+        r = self.c.camera_picture("t1", 12, "fill")
+        self.assertEqual(Fake.calls[-1][1:3], ("/v1/media/camera", {"device": "t1", "id": 12, "mode": "fill"}))
+        self.assertTrue(r["camera"]["on"])
+        self.c.camera_picture(self.c.device("t1"), off=True)
+        self.assertEqual(Fake.calls[-1][2], {"device": "t1", "off": True})
+        self.c.camera_picture("t1")
+        self.assertEqual(Fake.calls[-1][2], {"device": "t1"})
 
     def test_errors_are_typed(self):
         with self.assertRaises(ClousdError) as e:

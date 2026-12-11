@@ -519,6 +519,13 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { ids: { type: array, items: { type: integer } }, folder: { type: integer } } } } } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: object } } } }
+  /media/camera:
+    post:
+      summary: Show a Library picture to a phone's camera instead of its usual scene - scan a QR code or show a photo in any app
+      description: "mode scan (default) puts the picture in the middle of the frame so a QR scanner sees the whole code, fit shows it whole, fill covers the frame. The open camera picks up a new picture within a second. {device, off: true} removes it, {device} alone tells what is shown. Cloud phones; a phone started before 11 December 2026 needs one restart (error restart)."
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [device], properties: { device: { type: string }, id: { type: integer, description: Library id of a JPEG or PNG picture }, mode: { type: string, enum: [scan, fit, fill] }, off: { type: boolean } } } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, camera: { type: object, properties: { on: { type: boolean }, mode: { type: string }, name: { type: string }, media: { type: integer }, at: { type: string }, supported: { type: string } } } } } } } }
   /media/send:
     post:
       summary: Copy Library files to phones now - photos and videos into the gallery as if taken there, documents into Downloads, apks installed

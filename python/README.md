@@ -96,6 +96,16 @@ Coordinates are device pixels (`size()` gives the screen). Long device operation
 pass `wait=False` to poll yourself. Errors raise `ClousdError` with the HTTP status, a short code and a message. The API
 allows 60 requests a minute per key; the client waits and retries on 429.
 
+## Show a picture to the phone's camera
+
+```python
+pic = c.upload_media("qr.png")                 # once, into your Library
+c.camera_picture("Phone #1", pic["id"])        # the camera of the phone now sees the picture (mode="scan" | "fit" | "fill")
+c.camera_picture("Phone #1", off=True)         # back to the usual scene
+```
+
+An app on the phone that opens the camera - a QR scanner, a photo picker - gets this picture.
+
 ## Your own model, step by step
 
 `clousd.agent` runs the loop "look at the screen, decide, act, check" on your machine with any OpenAI-compatible chat

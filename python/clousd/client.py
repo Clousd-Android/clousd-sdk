@@ -401,6 +401,17 @@ class Clousd:
         """Copy library files into the phones' galleries, as if taken by that phone (EXIF of the model, local time, place)."""
         return self.request("POST", "media/send", json={"ids": [int(i) for i in ids], "devices": _names(devices)}, timeout=120)
 
+    def camera_picture(self, device: Any, media_id: Optional[int] = None, mode: str = "scan", off: bool = False) -> Dict[str, Any]:
+        """Show a Library picture to the phone's camera instead of its usual scene - to scan a QR code or show a photo in an app.
+        mode: scan (picture in the middle, best for QR codes) | fit | fill. off=True removes it; with neither media_id nor off
+        it returns what the camera shows now."""
+        body: Dict[str, Any] = {"device": _names([device])[0]}
+        if off:
+            body["off"] = True
+        elif media_id:
+            body.update({"id": int(media_id), "mode": mode})
+        return self.request("POST", "media/camera", json=body, timeout=120)
+
     def _job(self, resp: Dict[str, Any], wait: bool, timeout: float) -> "Job":
         job = Job(self, resp.get("job") or {"state": "done", "output": resp.get("output", "")})
         return job.wait(timeout) if wait else job
