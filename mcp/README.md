@@ -1,4 +1,6 @@
 # clousd-mcp: cloud Android phones for your AI agent
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-clousd-android-clousd-sdk-ed30b67f/badge.svg)](https://www.tensorblock.co/mcp/servers/github-clousd-android-clousd-sdk-ed30b67f)
+
 
 **Clousd MCP server** gives any MCP-capable agent Android phones in the cloud. Each device is a full Android system on
 the Android version you pick (12 to 17) with its own network exit.
