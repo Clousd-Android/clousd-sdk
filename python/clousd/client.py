@@ -832,6 +832,16 @@ class Device:
         its API keys, ADB access and schedules here are dropped, and it arrives stopped. Cannot be undone from this side."""
         return self.client.request("POST", self._p("transfer"), json={"to": str(to)}, timeout=300)
 
+    def stream_ticket(self, control: bool = False, ttl: int = 600) -> Dict[str, Any]:
+        """A short-lived ticket that shows this phone's live screen inside your own page or app, without your API key ever
+        reaching the browser: {ticket, embed_url, iframe, player_js, host, control, expires}. Put `embed_url` into an
+        iframe (or pass it to ClousdPlayer.mount from `player_js`). control=False - view only; control=True - the viewer
+        can also tap and type. The ticket opens only this phone's screen and lives `ttl` seconds (60-3600): make it on
+        your server for each viewer, and a new one when the player reports "expired"."""
+        if control:
+            return self.client.request("POST", self._p("stream/ticket"), json={"control": True, "ttl": int(ttl)}, again=True)
+        return self.client.request("GET", self._p("stream/ticket"), params={"ttl": int(ttl)})
+
     def adb_status(self) -> Dict[str, Any]:
         """ADB access now: enabled, host, port, expires, allow_ips, sessions (the code is shown only by adb_enable)."""
         return self.client.request("GET", self._p("adb"))

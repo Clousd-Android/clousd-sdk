@@ -539,6 +539,26 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { label: { type: string, maxLength: 40 } } } } } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: object, properties: { label: { type: string }, own_label: { type: [string, "null"] } } } } } }
+  /devices/{name}/stream/ticket:
+    parameters: [{ $ref: "#/components/parameters/name" }]
+    get:
+      summary: A view-only ticket for the phone's live screen, to embed in your page or app
+      description: >-
+        Returns a short-lived ticket for one phone and a ready embed_url: put it into an iframe and your user sees the
+        live screen. Your API key never reaches the browser - make the ticket on your server for each viewer. A read key
+        is enough. The ticket opens only the screen of this phone (no files, no settings, no other phone) and stops
+        working at expires; an open player then reports "expired" and takes a new ticket. Cloud phones only.
+      parameters: [{ name: ttl, in: query, schema: { type: integer, minimum: 60, maximum: 3600, default: 600 }, description: "seconds the ticket lives" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/StreamTicket" } } } }
+    post:
+      summary: A ticket for the phone's live screen with control (tap, type, swipe), to embed in your page or app
+      description: >-
+        control=true lets the viewer touch the screen and type; control=false is the same as GET. A control key is needed
+        for control=true. See /docs/embed/ for the player, its options and events.
+      requestBody: { content: { application/json: { schema: { type: object, properties: { control: { type: boolean, default: false }, ttl: { type: integer, minimum: 60, maximum: 3600, default: 600 } } } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/StreamTicket" } } } }
   /devices/{name}/always_on:
     parameters: [{ $ref: "#/components/parameters/name" }]
     get:
@@ -600,6 +620,18 @@ components:
       description: Started
       content: { application/json: { schema: { type: object, properties: { ok: { type: boolean }, job: { $ref: "#/components/schemas/Job" } } } } }
   schemas:
+    StreamTicket:
+      type: object
+      properties:
+        device: { type: string }
+        ticket: { type: string, description: "opens only the screen of this phone, until expires" }
+        embed_url: { type: string, description: "put it into an iframe (the ticket is after #, it is not sent to servers in the address)" }
+        iframe: { type: string, description: "a ready iframe tag" }
+        player_js: { type: string, description: "script with ClousdPlayer.mount(element, {url: embed_url})" }
+        host: { type: string }
+        control: { type: boolean }
+        ttl: { type: integer }
+        expires: { type: string, format: date-time }
     App:
       type: object
       properties:

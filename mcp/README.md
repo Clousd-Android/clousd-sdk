@@ -38,6 +38,8 @@ The tools are split by what they can do, so that "always allow" for a harmless o
 your own proxy costs nothing; a physical phone is paid for its whole period at once. The agent cannot pay: when something is
 refused for money it gives you the link to add funds and goes on when you say it is done.
 
+**Your own page or app.** To show a phone's live screen to your users, see [Embed the screen](https://clousd.com/docs/embed/): a short-lived ticket and an iframe.
+
 **Sign-ins.** The agent does not ask for passwords in the chat. `devices` and `device_create` return a `watch` link: open
 it, sign in on the phone's screen yourself, and tell the agent to go on.
 

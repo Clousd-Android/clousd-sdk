@@ -27,6 +27,9 @@ swipes, opens apps and links, and waits until the screen settles. Reset returns 
 
 **Hands it to your tools.** `adb` opens ADB for your addresses; `apps` and `library` put your APKs and files on phones.
 
+**Shows it in your own product.** A short-lived ticket and an iframe put a phone's live screen, with touch and
+keyboard, into your page or app: [clousd.com/docs/embed](https://clousd.com/docs/embed/).
+
 **Coming soon: give it the goal.** `POST /v1/runs`, `c.run(...)`, the `run` tool - a task in plain words done by
 Clousd's own phone agent. Until it is available the `run` tool only says so, and your agent does the steps itself.
 
