@@ -48,7 +48,7 @@ The user says something like "here is my key, I topped up, get me a phone and se
 6. **`observe`, then `act`.** Look first, act on an element by its number, look again. In the first two minutes after
    start the element list may not be ready - use coordinates from the picture or wait.
 7. **Say what is done**: the phone's name, Android version, country and address of its exit (`devices op=status`
-   shows `internet`), the watch link, and what it costs while it runs.
+   shows `exit`), the watch link, and what it costs while it runs.
 
 ## Driving the screen
 

@@ -894,7 +894,12 @@ class Device:
     # -- network exit ------------------------------------------------------------------------------------------
     def network(self) -> Dict[str, Any]:
         """The exit this phone uses now: type, country, city, carrier, isp, ip, timezone, locale, ok."""
-        return self.client.request("GET", self._p("network")).get("network", {})
+        n = self.client.request("GET", self._p("network")).get("network", {})
+        if n.get("type") in (None, "", "off"):   # an older API answers "off" for a phone it does not hold itself: the device knows
+            ex = self.refresh().get("exit") or {}
+            if ex.get("type") not in (None, "", "none", "off"):
+                return ex
+        return n
 
     def set_network(self, type: str, country: str = "", url: str = "", rotate_url: str = "") -> Dict[str, Any]:
         """Switch the exit: type residential | mobile | isp | datacenter (+ country), byo (your proxy `url`, optional

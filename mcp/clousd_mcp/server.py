@@ -471,8 +471,8 @@ def devices(op: Annotated[str, Field(description="list (default) | status | tras
     op=list: name, label (the name people see in the dashboard, e.g. "Phone #3"), number, state (running / stopped /
     starting / error), Android version, exit (how it reaches the internet: type, country, ip), kind (cloud or physical) and
     watch - the link where the user sees and touches this phone's screen. Every tool takes the name, the label or the number.
-    op=status: one phone in detail with its internet now (type, country, city, isp, ip - the address sites see - and ok)
-    and next - what to do. With wait_seconds it waits while the phone is starting: after device_create or device_power
+    op=status: one phone in detail - its exit now (type, country, city, isp, ip - the address sites see, timezone) - and
+    next: what to do. With wait_seconds it waits while the phone is starting: after device_create or device_power
     op=start call it again until state is running. state error = it runs but its last health check failed.
     op=trash: deleted phones, kept 14 days (name, label, android, deleted_at, purge_at, reason).
     An empty list means the account has no phone yet: make one with device_create.
@@ -501,13 +501,7 @@ def devices(op: Annotated[str, Field(description="list (default) | status | tras
                 if row.get("state") != "starting" or time.time() + 4 > end:
                     break
                 time.sleep(4)
-            out = {"device": _row(row), "next": _state_next(row)}
-            if row.get("state") in ("running", "error"):
-                try:
-                    out["internet"] = d.network()
-                except ClousdError:
-                    pass
-            return out
+            return {"device": _row(row), "next": _state_next(row)}
         if op == "trash":
             return {"trash": client().trash(), "note": "deleted phones stay here 14 days, then they are deleted for good; device_power op=restore brings one back stopped"}
         if op in POWER:
@@ -541,6 +535,8 @@ def _created(c: Clousd, ds: List[Any], wait_seconds: int) -> List[Dict[str, Any]
     for d in ds:
         got = state.get(d.name) or {}
         row: Dict[str, Any] = {"device": d.name, "state": got.get("state") or "starting", "watch": _watch(d.data.get("ext_id") or _ext.get((_kh(), d.name)))}
+        if d.data.get("label"):
+            row["label"] = d.data["label"]
         for k in ("label", "number", "android", "exit"):
             if got.get(k) not in (None, ""):
                 row[k] = got[k]
@@ -619,7 +615,10 @@ def device_create(android: Annotated[str, Field(description="Android version fro
         stopped: Optional[Dict[str, Any]] = None
         for i in range(n):
             try:
-                d = c.create_device(android=a, network=net, label=(f"{label} {i + 1}" if n > 1 else label) if label else "", burner=bool(disposable), wait=False)
+                name_i = (f"{label} {i + 1}" if n > 1 else label) if label else ""
+                d = c.create_device(android=a, network=net, label=name_i, burner=bool(disposable), wait=False)
+                if name_i:
+                    d.data["label"] = name_i
             except ClousdError as e:
                 if not made:
                     raise
@@ -649,7 +648,7 @@ def device_create(android: Annotated[str, Field(description="Android version fro
             out["not_created"] = {"count": n - len(made), **stopped}
         ready = all(r["state"] == "running" for r in rows)
         out["next"] = ("ready: observe it, and give the user the watch link" if ready
-                       else "starting (one to five minutes): devices op=status device=<name> wait_seconds=50 until running, then observe; give the user the watch link")
+                       else f"starting (one to five minutes): devices op=status device={rows[0]['device']} wait_seconds=50 until running, then observe; give the user the watch link")
         return out
     except (ClousdError, ValueError) as e:
         return _fail(e)
@@ -797,7 +796,7 @@ def device_network(op: Annotated[str, Field(description="set | new_ip | off")],
     phone gets it when it starts. A physical phone takes only exit=residential with a country.
     op=new_ip: a fresh address on the same exit (a new session of a Clousd exit, or the rotation link of an own proxy).
     op=off: take the phones off their exit - they have no internet at all until an exit is set again (ask the user first).
-    What can be chosen: options. The address and country sites see after a change: devices op=status (internet). A proxy
+    What can be chosen: options. The address and country sites see after a change: devices op=status (exit). A proxy
     that does not answer leaves the phone without internet until another exit is set."""
     _use(ctx)
     try:
@@ -812,10 +811,12 @@ def device_network(op: Annotated[str, Field(description="set | new_ip | off")],
             res: Dict[str, Any] = {}
             for n in names:
                 try:
-                    res[n] = c.device(n).rotate_ip()
+                    got = c.device(n).rotate_ip()
+                    net = got.get("network") if isinstance(got.get("network"), dict) else {}
+                    res[n] = _clean({"ok": bool(got.get("ok", True)), **{k: net[k] for k in ("ip", "country", "city", "isp") if net.get(k)}})
                 except ClousdError as e:
                     res[n] = {"error": _err(e)}
-            return {"devices": res, "next": "the new address shows in devices op=status in about a minute"}
+            return {"devices": res, "next": "ip is the new address sites see; where it is missing, devices op=status shows it in about a minute"}
         if op != "set":
             return {"error": "op is set, new_ip or off"}
         ex = str(exit or "").strip().lower()
