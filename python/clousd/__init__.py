@@ -2,4 +2,4 @@
 from .client import Clousd, ClousdError, Device, Job, Run
 
 __all__ = ["Clousd", "ClousdError", "Device", "Job", "Run"]
-__version__ = "1.8.2"
+__version__ = "1.8.3"

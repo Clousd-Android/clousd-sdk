@@ -156,6 +156,7 @@ _phones_of = _Lru(1024, 60)   # key hash → [phones] by the names people gave t
 # 17.12.2026: the scale lived per raw device name, shared by all customers of the hosted server: another account's "Phone #1"
 # changed where this one's taps landed. Now one record per key and phone: {scale, last, pts}, forgotten after 10 minutes
 _screens = _Lru(4096, 600)
+_gone = _Lru(4096, 90)        # (key hash, phone) deleted or given away through this server: the API still lists it for some seconds
 
 Device_ = Annotated[str, Field(description="Device from devices: its name, its label from the dashboard (e.g. \"Phone #3\") or its number")]
 
@@ -205,7 +206,7 @@ def _phones(fresh: bool = False) -> List[Dict[str, Any]]:
     h = _kh()
     e = None if fresh else _phones_of.get(h)
     if e is None:
-        e = _phones_of.put(h, [dict(x.data, name=x.name) for x in client().devices()])
+        e = _phones_of.put(h, [dict(x.data, name=x.name) for x in client().devices() if not _gone.get((h, x.name))])
     return e
 
 
@@ -753,10 +754,12 @@ def device_erase(op: Annotated[str, Field(description="reset | delete | transfer
             if "@" not in email or " " in email:
                 return {"error": "transfer needs to: the email of the Clousd account that receives the phone"}
             res = d.transfer(email)
+            _gone.put((_kh(), name), True)
             _phones_of.drop(_kh())
             return {"transferred": True, "device": name, "to": email, "message": _clean(str(res.get("message") or ""), 300)}
         if op == "delete":
             res = d.delete(forever=bool(forever))
+            _gone.put((_kh(), name), True)
             _phones_of.drop(_kh())
             return res
         return _job_view(d.reset(wait=False))

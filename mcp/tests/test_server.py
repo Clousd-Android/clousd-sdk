@@ -151,7 +151,7 @@ def sent(who=None, method=None):
 class Base(unittest.TestCase):
     def setUp(self):
         Fake.calls, Fake.seq, Fake.slow, Fake.made, Fake.poor, Fake.plan = [], {}, 0.0, [], False, False
-        for t in (S._clients, S._phones_of, S._screens):
+        for t in (S._clients, S._phones_of, S._screens, S._gone):
             t._d.clear()
 
 
@@ -294,6 +294,7 @@ class Tools(Base):
         self.assertEqual(sent(method="DELETE") + sent(method="POST"), [])
         S.device_erase("delete", "1", "phone #1")
         self.assertEqual([c[2] for c in sent(method="DELETE")], ["/v1/devices/deva"])   # to Trash, no forever
+        self.assertEqual([x["name"] for x in S.devices()["devices"]], ["deva2"])        # the API still lists it for a while; here it is gone
 
     def test_strange_device_never_reaches_the_address(self):
         for d in ("deva/reset#", "deva?forever=1", "../runs", "nobody", ""):
