@@ -1,14 +1,42 @@
 # clousd
 
 Python client for [CLOUSD](https://clousd.com/agents/): Android phones in the cloud on the Android version you pick,
-for scripts and AI agents. Give a phone a task in plain words and get the answer, or drive the screen yourself.
+for scripts and AI agents. Create a phone in the country you need, give it internet, drive its screen, install apps, open ADB.
 
 ```bash
 pip install clousd
 export CLOUSD_API_KEY=cl_live_...        # dashboard: Settings → Connections → API keys
 ```
 
+## From a key to a working phone
+
+```python
+from clousd import Clousd
+
+c = Clousd()                                             # key from CLOUSD_API_KEY
+print(c.balance()["balance"], c.android_versions(), c.network_options()["types"])
+
+phone = c.create_device(android="14", network={"type": "residential", "country": "US"}, label="Shop US")
+print(phone.name, phone.state, phone.network())          # running  {'type': 'residential', 'country': 'US', 'ip': ...}
+
+o = phone.observe()                                      # screenshot + every element of the screen
+phone.open_app("com.android.vending")
+phone.tap_text("Search")
+phone.type("maps")
+
+phone.set_network("byo", url="socks5://user:pass@host:1080")   # your own proxy; or ("mobile", country="DE")
+phone.rotate_ip()                                        # a new address on the same exit
+adb = phone.adb_enable(["203.0.113.7"])                  # your public IP → adb["connect"], adb["login"]
+phone.stop()                                             # apps and data are kept, minutes stop
+```
+
+Creating a cloud phone is free; a running phone is billed by the minute from the balance, a Clousd exit by the GB, your
+own proxy costs nothing. `ClousdError` with status 402 means the balance is not enough: `c.balance()["top_up"]` is the link.
+
 ## Give a phone a task
+
+Tasks in plain words are done by Clousd's own agent. **It is coming soon**: until then `c.run(...)` is refused or fails,
+and you drive the screen yourself (above), or with your own model and the bundled `clousd.agent.Agent` (below).
 
 ```python
 from clousd import Clousd
@@ -37,8 +65,13 @@ run = c.run("Book the earliest table for two tonight", device="dev_01", mode="as
 for ev in run.events():                                  # status | step | plan | card | answer | message | end
     if ev["event"] == "step":
         print(ev["data"]["n"], ev["data"]["tool"], ev["data"]["result"])
-    if ev["event"] == "card":                            # a question, or permission for a risky step
-        run.reply(allow=True)                            # or run.reply("7 pm")
+    if ev["event"] == "card":                            # a question, or permission for a risky step: a person decides
+        card = ev["data"]
+        print(card.get("question") or card.get("action"))
+        if card.get("kind") == "question":
+            run.reply(input("Your answer: "))
+        else:
+            run.reply(allow=input("Allow this step? y/N ").strip().lower() == "y")
 print(run.refresh().answer)
 for s in run.trajectory():                               # every step: what it did and what happened
     print(s["n"], s["tool"], s["result"])
@@ -86,6 +119,8 @@ phone.act("tap", seq=obs["seq"], x=540, y=1200, settle=True)
 | `installed()`, `notifications()`, `clipboard_get()` | `open_app(pkg)`, `close_app(pkg)`, `open_url(url)`, `intent(...)`, `settings("wifi")` | `c.job(id).wait()` |
 | `app_info(pkg)`, `crashes(pkg)`, `health()`, `screenrecord(seconds)` | `act(op, settle, seq, ...)`, `clipboard_set(text)` | |
 | `c.devices()`, `c.find("Phone #3")`, `c.balance()` | `device.rename(...)`, `c.create_device(...)` | `device.network()`, `c.proxies()`, `c.bind_proxy(id, phones)` |
+| `c.android_versions()`, `c.network_options()` | `device.set_network(...)`, `device.rotate_ip()` | `device.adb_enable(ips)`, `adb_status()`, `adb_disable()` |
+| `device.logs(lines)` | `device.shell(...)`, `device.push(...)` (ADB open for your IP) | `c.add_proxy(...)`, `c.check_proxy(id)` |
 
 A device has a `kind`: `"cloud"` or `"physical"`. Where the account has physical phones,
 `c.create_device(kind="physical", country="US")` rents one for a period from the balance. A physical phone stays on
@@ -94,7 +129,8 @@ everything on it.
 
 Coordinates are device pixels (`size()` gives the screen). Long device operations return a `Job`; they wait by default,
 pass `wait=False` to poll yourself. Errors raise `ClousdError` with the HTTP status, a short code and a message. The API
-allows 60 requests a minute per key; the client waits and retries on 429.
+allows 60 requests a minute per key; the client waits and retries on 429. After a dropped connection a request is sent
+again only when that cannot do the work twice (tasks carry an idempotency key of their own).
 
 ## Show a picture to the phone's camera
 
@@ -120,6 +156,14 @@ phone = Clousd().device("dev_04f2")
 res = Agent(phone, Model("http://127.0.0.1:8080/v1"), trace_path="run.jsonl").run("Open Settings and tell me the Android version")
 print(res.status, res.answer)
 ```
+
+## Retries
+
+Reads (screenshots, the screen tree, lists) are retried by the client after a dropped connection or a busy answer (429),
+for up to `retry_wait` seconds in total (60 by default: `Clousd(retry_wait=180)` waits longer). Actions on the phone
+(tap, type, swipe, start, new IP) are sent once: if the connection drops after the request left, the client raises
+instead of risking a second tap. Retry an action yourself only when a repeat is harmless, or pass an idempotency key
+where the method takes one.
 
 ## Command line
 

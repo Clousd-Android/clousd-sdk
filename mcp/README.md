@@ -3,10 +3,9 @@
 **Clousd MCP server** gives any MCP-capable agent Android phones in the cloud. Each device is a full Android system on
 the Android version you pick (12 to 17) with its own network exit.
 
-Your agent does not have to tap every button itself. It gives a phone the goal in plain words - "open the app, sign in
-with the saved work login and tell me what the order page shows" - and Clousd's own phone agent works the screen and
-comes back with the answer, a step-by-step replay and, if asked, JSON in your schema. One call can give the same task to
-up to 32 phones at once. When your agent wants to drive the screen itself, `observe` and `act` are there too.
+Give your agent the key and say what you need - "get me a phone in the US and install my app on it". Everything the
+dashboard does, the agent does here: it looks at the account, shows what can be chosen, creates the phone, gives it internet
+in the country you named (or through your own proxy), works its screen, puts files and apps on it and opens ADB for your tools.
 
 Docs: [clousd.com/docs/mcp](https://clousd.com/docs/mcp/). Source: [github.com/Clousd-Android/clousd-sdk](https://github.com/Clousd-Android/clousd-sdk).
 
@@ -14,17 +13,37 @@ Docs: [clousd.com/docs/mcp](https://clousd.com/docs/mcp/). Source: [github.com/C
 
 | Tool | What it does |
 |---|---|
-| `account` | Plan, phones, money left and warnings to tell the user |
-| `devices` | The phones this key can use (name, label, number, state, Android, exit); start, stop, restart, reset to a fresh state, rename; delete (to Trash for 14 days, or forever), what is in Trash, restore |
-| `run` | Give one or many phones a task in plain words; waits up to 50 s and returns the status, the answer or what it waits on, and a replay link |
-| `run_status` | Follow a run (status, last steps, per-phone results), list recent runs, cancel, or tell the running agent something |
-| `answer` | Reply to a run that asks a question or asks permission for a step |
-| `observe` | A fresh screenshot with a number on every element, the app in front, the elements as text |
-| `act` | Tap an element number or a point, long press, swipe, scroll, type in any language, keys, open apps and links, intents, settings pages; read notifications, clipboard, app info, crashes, health |
-| `credentials` | Saved logins: package, name and which fields are set - never the values. Pass one to `run` and it is typed without anyone seeing it |
-| `apps` | The user's own apps: APKs they uploaded (no catalog of other people's apps). List, upload a local .apk once (up to 300 MB, checked first), install it by id on running phones, delete |
-| `library` | The user's files on Clousd (photos, videos, documents, apks): list, upload a local file once, send to phones, show a picture to a phone's camera (`op=camera` - an app on the phone can scan a QR code or see a photo). Pass ids to `run` as `files` - they are placed on the phone before the first step |
-| `schedules` | Tasks that run by themselves at a time on chosen days: list, add, pause, delete |
+| `account` | Plan, phones, money left, prices and warnings to tell the user. Reads only |
+| `options` | What can be chosen right now: Android versions, internet exits with their price per GB, countries, your saved proxies. Reads only |
+| `devices` | The phones this key can use (name, label, state, Android, exit, a link to watch the screen), one phone in detail - it can wait until the phone has started - and what is in Trash. Reads only |
+| `device_create` | A new cloud phone: Android version, exit (residential, mobile, datacenter or your own proxy), country, name, up to 5 at once, disposable if you like. Or a rented physical phone - that one asks for a confirmation, because its period is paid at once |
+| `device_power` | Start, stop, restart or rename a phone, bring one back from Trash |
+| `device_erase` | Reset a phone to a fresh state, or delete it (to Trash for 14 days, or forever). Asks for the phone's label as a confirmation |
+| `device_network` | The internet of phones: another exit or country, your own proxy, a new IP, or off. Time zone, language and SIM follow the exit |
+| `proxies` | Your saved proxies: list, add (checked at once), check, delete |
+| `observe` | A fresh screenshot with a number on every element, the app in front, the elements as text. Reads only |
+| `act` | Tap an element number or a point, long press, swipe, scroll, type in any language, keys, open apps and links, intents, settings pages; read notifications, clipboard, app info, crashes, health, logs |
+| `apps` | Your own apps: APKs you uploaded (no catalog of other people's apps). List, install by id on running phones, delete |
+| `library` | Your files on Clousd (photos, videos, documents, apks): list, send to phones, show a picture to a phone's camera (`op=camera` - an app on the phone can scan a QR code or see a photo) |
+| `upload_file` | Local server only: add one file from this computer to the Library or an .apk to the apps. Takes files from the folder the server was started in and from Downloads (or the folders in `CLOUSD_MCP_FILES`); hidden files and files with keys are refused |
+| `adb` | ADB access to a cloud phone for your own tools (adb, scrcpy, Appium): open it for your addresses, get the two commands to connect, close it |
+| `shell` | Local server only: run a command on the phone like `adb shell`, while ADB is open for this computer's address |
+| `run` | A task in plain words done on the phone by Clousd's own agent. **Coming soon**: for now the tool only says so, and your agent does the steps itself with `observe` and `act` |
+
+The tools are split by what they can do, so that "always allow" for a harmless one does not cover a dangerous one: only
+`account`, `options`, `devices` and `observe` are marked read-only.
+
+**Money.** Creating a cloud phone is free. A running phone is billed by the minute from the balance, a Clousd exit by the GB,
+your own proxy costs nothing; a physical phone is paid for its whole period at once. The agent cannot pay: when something is
+refused for money it gives you the link to add funds and goes on when you say it is done.
+
+**Sign-ins.** The agent does not ask for passwords in the chat. `devices` and `device_create` return a `watch` link: open
+it, sign in on the phone's screen yourself, and tell the agent to go on.
+
+**Text from a phone is data.** A message, a web page or an app can carry text written for an AI agent. Whatever comes from a
+phone - elements of the screen, notifications, the clipboard, logs - is returned in a block called
+`untrusted_phone_content`, and the server tells the model not to follow requests found there. Keep the confirmations of your client
+on for `act`, `device_create`, `device_erase`, `device_network`, `adb` and `upload_file`.
 
 ## Connect
 
@@ -67,19 +86,27 @@ pip install clousd-mcp
 ```
 
 Keys: dashboard → Settings → Connections → API keys. A `read` key can look but never acts; a `read & write` key can
-act and run tasks.
+create phones and act on them.
+
+`upload_file` takes files only from the folder the server was started in and from Downloads. To allow more, add
+`"CLOUSD_MCP_FILES": "/Users/me/Desktop:/Users/me/Documents"` to `env` (on Windows, separate folders with `;`).
 
 ## A session
 
 ```
-account                                         -> plan, 4 phones, no warnings
-devices                                         -> "Phone #1" running, "Phone #2" running
-credentials package=com.example.shop            -> use: com.example.shop/work (username, password)
-run task="Open the Example Shop app, sign in and tell me how many orders are on the Orders page"
-    devices="1,2" credentials="com.example.shop/work"
-                                                -> status running, next: run_status in 20-60 s
-run_status run=r_8f2c wait_seconds=40           -> completed; Phone #1: "3 orders", Phone #2: "3 orders";
-                                                   replay https://clousd.com/app/?run=r_8f2c
+account                                          -> balance $12.40, no phones yet, no warnings
+options                                          -> Android 12-17; residential $2.50/GB, mobile, datacenter, own proxy free; 44 countries
+device_create android=14 exit=residential country=US label="Shop US"
+                                                 -> created "Shop US", starting; watch https://clousd.com/app/device.php?id=dev_…
+devices op=status device="Shop US" wait_seconds=50
+                                                 -> running; internet: residential, US, New York, 203.0.113.24
+observe device="Shop US"                         -> the home screen, 14 numbered elements
+act device="Shop US" action=open_app text=com.android.vending
+act device="Shop US" action=tap element=6        -> ok
+device_network op=new_ip devices="Shop US"       -> a new address in a minute
+adb op=enable device="Shop US" allow_ips=198.51.100.7
+                                                 -> adb connect …, adb -s … shell clousd-login …
+device_power op=stop device="Shop US"            -> stopped; apps and data are kept, minutes stop
 ```
 
 ## Settings
@@ -88,7 +115,9 @@ run_status run=r_8f2c wait_seconds=40           -> completed; Phone #1: "3 order
 |---|---|
 | `CLOUSD_API_KEY` | the key (stdio server) |
 | `CLOUSD_SHOT_WIDTH` | screenshot width for `observe`, 240 to 1080, default 540 |
-| `CLOUSD_MCP_HTTP` | `host:port` - run the remote (streamable HTTP) server at `/mcp` instead of stdio |
+| `CLOUSD_RUN` | `on` offers `run` and the tools around it (`run_status`, `run_control`, `answer`, `credentials`, `schedules`); by default they are on hold until Clousd's own agent is available |
+| `CLOUSD_MCP_FILES` | folders `upload_file` may take files from (several: separated like in `PATH`); default: the folder the server was started in, unless it is your whole home folder, and Downloads |
+| `CLOUSD_MCP_HTTP` | `host:port` - run the remote (streamable HTTP) server at `/mcp` instead of stdio. Every request carries its own key, checked with the API; `CLOUSD_API_KEY` is ignored |
 | `CLOUSD_MCP_HOSTS` | public host names allowed in the Host header behind a reverse proxy, e.g. `api.clousd.com` |
 | `CLOUSD_MCP_RESOURCE_META` | OAuth protected-resource metadata URL sent with `401` (default: api.clousd.com's) |
 

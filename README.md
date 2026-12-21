@@ -10,21 +10,25 @@
 Every agent framework can tap a phone. Almost none has a phone worth tapping.
 
 **Clousd is the phone.** Each device is a full Android system in the cloud, on the Android version you pick (12 to 17),
-with its own network exit. Give it a task in plain words and Clousd's phone agent does the steps and answers; or drive
-the screen yourself, step by step.
+with its own network exit in the country you choose. Hand your agent an API key and it does the rest: creates the phone,
+gives it internet, drives the screen step by step, installs your apps and opens ADB.
 
 This repository is the public side of it: the OpenAPI description, the Python client, the MCP server and the skill for
 coding agents.
 
-## Two ways to use a phone
+## What an agent does with a key
 
-**Give it the goal.** `POST /v1/runs {"task": "...", "device": "..."}`, `c.run(...)` in Python, the `run` tool over MCP.
-Clousd's agent looks at the screen, taps and types until the goal is reached, and finishes with an answer - plus a
-replay of every step, and JSON in your schema when you ask for it. One call gives the same task to up to 32 phones.
-Saved logins are typed on the phone without your agent or the model seeing them.
+**Sets the phone up.** `options` shows what can be chosen (Android versions, exits with prices, countries),
+`device_create` makes the phone, `device_network` changes its country, puts it on your own proxy or asks for a new IP.
+The phone's time zone, language and SIM follow its exit by themselves.
 
-**Drive it yourself.** `observe` returns a fresh screenshot with a number on every element; `act` taps an element, types,
+**Drives it.** `observe` returns a fresh screenshot with a number on every element; `act` taps an element, types,
 swipes, opens apps and links, and waits until the screen settles. Reset returns a phone to a fresh state.
+
+**Hands it to your tools.** `adb` opens ADB for your addresses; `apps` and `library` put your APKs and files on phones.
+
+**Coming soon: give it the goal.** `POST /v1/runs`, `c.run(...)`, the `run` tool - a task in plain words done by
+Clousd's own phone agent. Until it is available the `run` tool only says so, and your agent does the steps itself.
 
 ## Quick start
 
@@ -43,7 +47,8 @@ OAuth - just add the URL. Other clients send the key in the header:
 
 Local: `pip install clousd-mcp`, then `{"command": "clousd-mcp", "env": {"CLOUSD_API_KEY": "cl_live_..."}}`.
 
-Tools: `account`, `devices`, `run`, `run_status`, `answer`, `observe`, `act`, `credentials`, `schedules` ([mcp/](mcp)).
+Tools: `account`, `options`, `devices`, `device_create`, `device_power`, `device_erase`, `device_network`, `proxies`,
+`observe`, `act`, `apps`, `library`, `upload_file`, `adb`, `shell`, `run` ([mcp/](mcp)).
 
 Coding agents learn the workflow from the skill:
 
@@ -62,11 +67,10 @@ export CLOUSD_API_KEY=cl_live_...
 from clousd import Clousd
 
 c = Clousd()
-run = c.run("Open Settings and tell me the Android version", device="dev_04f2", wait=True)
-print(run.status, run.answer)                     # completed  Android 15
+phone = c.create_device(android="14", network={"type": "residential", "country": "US"}, label="Shop US")
+print(phone.name, phone.network())                # running, with its exit: country, city, ip
 
-phone = c.device("dev_04f2")                      # or step by step
-phone.open_app("com.android.chrome")
+phone.open_app("com.android.chrome")              # step by step
 phone.tap_text("Search")
 phone.type("weather in Berlin")
 phone.key("enter")

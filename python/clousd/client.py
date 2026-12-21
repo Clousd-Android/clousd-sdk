@@ -17,10 +17,13 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import struct
 import time
 import json as _json
+import uuid
 from typing import Any, Dict, Iterator, List, Optional
+from urllib.parse import quote
 
 import requests
 
@@ -35,25 +38,71 @@ class ClousdError(Exception):
         self.status, self.error, self.message = status, error, message
 
 
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def _id(value: Any, what: str = "id") -> str:
+    """A name or an id as one path segment. 17.12.2026: values went into the address as they were, so a device called
+    "dev_1/reset#" turned stop() into a reset and "dev_1?forever=1" turned a delete to Trash into a delete for good."""
+    v = str(value)
+    if not _ID_RE.fullmatch(v):
+        raise ValueError(f"{what}: letters, digits, _ and - (up to 64), got {v[:80]!r}")
+    return quote(v, safe="")
+
+
+# 17.12.2026: POSTs that may be sent again after a dropped connection - they only read, or end in the same state
+_READ_OPS = ("screen_text", "find_text", "wait_text", "installed", "clipboard_get", "notifications", "app_info", "crashes", "health")
+
+
+def _not_sent(e: Exception) -> bool:
+    """The connection was never made, so the server has not seen the request."""
+    if isinstance(e, requests.ConnectTimeout):
+        return True
+    seen = 0
+    x: Any = e
+    while x is not None and seen < 6:
+        if type(x).__name__ in ("NewConnectionError", "ConnectTimeoutError", "NameResolutionError"):
+            return True
+        x = getattr(x, "reason", None) or (x.args[0] if getattr(x, "args", None) and isinstance(x.args[0], Exception) else None)
+        seen += 1
+    return False
+
+
 class Clousd:
     """Account-level client. `api_key` defaults to $CLOUSD_API_KEY, `base_url` to $CLOUSD_API_URL."""
 
-    def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, timeout: float = 60.0):
+    def __init__(self, api_key: Optional[str] = None, base_url: Optional[str] = None, timeout: float = 60.0,
+                 retry_wait: float = 60.0):
+        """`retry_wait` - the longest time in seconds one call may spend waiting to retry (429, dropped connection)."""
         self.api_key = api_key or os.environ.get("CLOUSD_API_KEY", "")
         if not self.api_key:
             raise ValueError("no API key: pass api_key= or set CLOUSD_API_KEY (Settings → API keys in the dashboard)")
         self.base_url = (base_url or os.environ.get("CLOUSD_API_URL") or DEFAULT_URL).rstrip("/")
         self.timeout = timeout
+        self.retry_wait = retry_wait
         self._http = requests.Session()
         self._http.headers.update({"Authorization": "Bearer " + self.api_key, "User-Agent": "clousd-python/1.0"})
 
     # -- transport ---------------------------------------------------------------------------------------------
     def request(self, method: str, path: str, json: Any = None, params: Any = None,
                 timeout: Optional[float] = None, raw: bool = False, headers: Optional[Dict[str, str]] = None,
-                files: Any = None) -> Any:
-        """One API call. Retries politely on 429 (60 requests a minute per key) and on a dropped connection.
+                files: Any = None, again: bool = False) -> Any:
+        """One API call. Retries politely on 429 (60 requests a minute per key) and on a dropped connection. A POST whose
+        answer was lost is sent again only when that cannot do the work twice: it carries an idempotency key, the connection
+        was never made, or the caller says so (`again=True`).
         `files` - a multipart upload, {"file": (name, open file)}; the file is rewound before every attempt."""
         url = self.base_url + "/" + path.lstrip("/")
+        again = again or method.upper() != "POST" or "Idempotency-Key" in (headers or {}) or (isinstance(json, dict) and bool(json.get("idempotency_key")))
+        slept = 0.0
+
+        def pause(sec: float) -> bool:   # False - the time for retries is over
+            nonlocal slept
+            if slept + sec > self.retry_wait:
+                return False
+            slept += sec
+            time.sleep(sec)
+            return True
+
         for attempt in range(5):
             for f in (files or {}).values():
                 fo = f[1] if isinstance(f, tuple) else f
@@ -61,15 +110,14 @@ class Clousd:
                     fo.seek(0)
             try:
                 r = self._http.request(method, url, json=json, params=params, timeout=timeout or self.timeout, headers=headers, files=files)
-            except requests.ConnectionError:
-                if attempt == 4:
+            except requests.ConnectionError as e:
+                if attempt == 4 or not (again or _not_sent(e)) or not pause(1 + attempt):
                     raise
-                time.sleep(1 + attempt)
                 continue
             if r.status_code == 429 and attempt < 4:
                 ra = r.headers.get("Retry-After")
-                time.sleep(float(ra) if ra and ra.replace(".", "", 1).isdigit() else min(2 ** (attempt + 1), 30))
-                continue
+                if pause(float(ra) if ra and ra.replace(".", "", 1).isdigit() else min(2 ** (attempt + 1), 30)):
+                    continue
             if r.status_code >= 400:
                 try:
                     body = r.json()
@@ -110,7 +158,7 @@ class Clousd:
     def restore(self, device: Any) -> Dict[str, Any]:
         """Bring a device back from Trash. It returns stopped, with its apps and data; start it as usual."""
         name = device.name if isinstance(device, Device) else str(device)
-        return self.request("POST", f"trash/{name}/restore")
+        return self.request("POST", f"trash/{_id(name, 'device')}/restore")
 
     def create_device(self, android: str = "14", network: Optional[Dict[str, Any]] = None, plan: str = "metered",
                       idempotency_key: Optional[str] = None, region: Optional[str] = None, burner: bool = False,
@@ -122,8 +170,9 @@ class Clousd:
         `label` - the name in the dashboard (empty = "Phone #N"); `idempotency_key` - a retry with the same key within
         10 minutes is not charged twice (one is generated if not given). With wait=True returns once the device is running.
         kind="physical" rents a physical phone instead, where the account has them: pass `country` (ISO-2, the country of
-        its internet); the price of the period is charged from the balance at once and `android` is not chosen."""
-        import uuid
+        its internet); the price of the period is charged from the balance at once and `android` is not chosen. When no
+        phone is free at that moment the order is paid and waits: the returned device has state "pending" and no name yet,
+        and the phone appears in devices() by itself (usually within half an hour)."""
         if kind == "physical":
             cc = str(country or region or "").strip().upper()
             if len(cc) != 2 or not cc.isalpha():
@@ -132,7 +181,11 @@ class Clousd:
             if label:
                 body["label"] = label
             r = self.request("POST", "devices", json=body, timeout=120)
-            d = Device(self, r["name"], {"name": r["name"], "state": r.get("state", "starting"), "kind": "physical"})
+            if not r.get("name"):   # paid, the phone is still being prepared: it appears in devices() by itself
+                return Device(self, "", {"name": "", "state": "pending", "kind": "physical", "ext_id": r.get("ext_id", ""),
+                                         "message": r.get("message", ""), "charged_cents": r.get("charged_cents")})
+            d = Device(self, r["name"], {"name": r["name"], "state": r.get("state", "starting"), "kind": "physical",
+                                         "ext_id": r.get("ext_id", ""), "charged_cents": r.get("charged_cents"), "paid_until": r.get("paid_until", "")})
             if wait:
                 end = time.time() + timeout
                 while d.refresh().get("state") in ("starting", "") and time.time() < end:
@@ -152,7 +205,8 @@ class Clousd:
         if label:
             body["label"] = label
         r = self.request("POST", "devices", json=body, timeout=90)
-        d = Device(self, r["name"], {"name": r["name"], "state": r.get("state", "starting")})
+        d = Device(self, r["name"], {"name": r["name"], "state": r.get("state", "starting"), "ext_id": r.get("ext_id", ""),
+                                     "android": r.get("android", a), "network": r.get("network") or network or {}})
         if wait:
             end = time.time() + timeout
             while d.refresh().get("state") in ("starting", "") and time.time() < end:
@@ -160,7 +214,7 @@ class Clousd:
         return d
 
     def job(self, job_id: str) -> "Job":
-        return Job(self, self.request("GET", f"jobs/{job_id}").get("job", {"id": job_id}))
+        return Job(self, self.request("GET", f"jobs/{_id(job_id, 'job')}").get("job", {"id": job_id}))
 
     def balance(self) -> Dict[str, Any]:
         """The account's money: balance, spend_per_day (running per-minute phones + proxy traffic of the last 24 hours),
@@ -217,7 +271,8 @@ class Clousd:
             body["credentials"] = [{"package": str(x.get("package", "")), "name": str(x.get("name", ""))} for x in credentials]
         if files:
             body["files"] = [int(f["id"]) if isinstance(f, dict) else int(f) for f in files]
-        headers = {"Idempotency-Key": idempotency_key} if idempotency_key else None
+        # 17.12.2026: always a key of our own - without it a dropped connection started the same task twice
+        headers = {"Idempotency-Key": idempotency_key or uuid.uuid4().hex}
         r = self.request("POST", "runs", json=body, timeout=90, headers=headers)
         run = Run(self, r.get("run", {}), r.get("runs"))
         return run.wait(wait_timeout) if wait else run
@@ -235,7 +290,7 @@ class Clousd:
         return [Run(self, x) for x in self.request("GET", "runs", params=params).get("runs", [])]
 
     def get_run(self, run_id: str) -> "Run":
-        return Run(self, self.request("GET", f"runs/{run_id}").get("run", {"id": run_id}))
+        return Run(self, self.request("GET", f"runs/{_id(run_id, 'run')}").get("run", {"id": run_id}))
 
     # -- schedules: a task that runs by itself on days of the week ---------------------------------------------------
     def schedules(self) -> List[Dict[str, Any]]:
@@ -261,14 +316,14 @@ class Clousd:
 
     def toggle_schedule(self, schedule_id: str) -> Dict[str, Any]:
         """Pause a schedule or turn it back on."""
-        return self.request("POST", f"schedules/{schedule_id}/toggle", json={})
+        return self.request("POST", f"schedules/{_id(schedule_id, 'schedule')}/toggle", json={})
 
     def delete_schedule(self, schedule_id: str) -> Dict[str, Any]:
-        return self.request("POST", f"schedules/{schedule_id}/delete", json={})
+        return self.request("POST", f"schedules/{_id(schedule_id, 'schedule')}/delete", json={})
 
     def run_schedule(self, schedule_id: str) -> List[str]:
         """Start a schedule now (the only way for trigger="api"); returns the ids of the runs it started."""
-        return self.request("POST", f"schedules/{schedule_id}/run", json={}).get("runs", [])
+        return self.request("POST", f"schedules/{_id(schedule_id, 'schedule')}/run", json={}).get("runs", [])
 
     # -- network exits: proxies of the account ------------------------------------------------------------------
     def proxies(self) -> List[Dict[str, Any]]:
@@ -320,7 +375,7 @@ class Clousd:
         return self.request("POST", f"credentials/{int(credential_id)}/fields", json={"type": type, "value": value}).get("credential", {})
 
     def delete_credential_field(self, credential_id: int, type: str) -> Dict[str, Any]:
-        return self.request("DELETE", f"credentials/{int(credential_id)}/fields/{type}")
+        return self.request("DELETE", f"credentials/{int(credential_id)}/fields/{_id(type, 'type')}")
 
     def delete_credential(self, credential_id: int) -> Dict[str, Any]:
         return self.request("DELETE", f"credentials/{int(credential_id)}")
@@ -336,20 +391,20 @@ class Clousd:
         return self.request("POST", "webhooks", json={"url": url, "events": list(events or []), "description": description})
 
     def rotate_webhook_secret(self, webhook_id: str) -> Dict[str, Any]:
-        return self.request("POST", f"webhooks/{webhook_id}/rotate", json={})
+        return self.request("POST", f"webhooks/{_id(webhook_id, 'webhook')}/rotate", json={})
 
     def toggle_webhook(self, webhook_id: str) -> Dict[str, Any]:
-        return self.request("POST", f"webhooks/{webhook_id}/toggle", json={})
+        return self.request("POST", f"webhooks/{_id(webhook_id, 'webhook')}/toggle", json={})
 
     def test_webhook(self, webhook_id: str) -> Dict[str, Any]:
         """Send a test event now: {ok, status, ms, error}."""
-        return self.request("POST", f"webhooks/{webhook_id}/test", json={}, timeout=30)
+        return self.request("POST", f"webhooks/{_id(webhook_id, 'webhook')}/test", json={}, timeout=30)
 
     def webhook_deliveries(self, webhook_id: str) -> List[Dict[str, Any]]:
-        return self.request("GET", f"webhooks/{webhook_id}/deliveries").get("deliveries", [])
+        return self.request("GET", f"webhooks/{_id(webhook_id, 'webhook')}/deliveries").get("deliveries", [])
 
     def delete_webhook(self, webhook_id: str) -> Dict[str, Any]:
-        return self.request("DELETE", f"webhooks/{webhook_id}")
+        return self.request("DELETE", f"webhooks/{_id(webhook_id, 'webhook')}")
 
     # -- media library ------------------------------------------------------------------------------------------
     def media(self, kind: str = "") -> List[Dict[str, Any]]:
@@ -359,7 +414,7 @@ class Clousd:
 
     def upload_media(self, data: Any, name: str = "", folder: Optional[int] = None) -> Dict[str, Any]:
         """Add a file to the Library: `data` is a file path (sent as a file - photo 25 MB, video 200 MB, document 50 MB,
-        apk 300 MB) or bytes (up to 50 MB); `name` keeps the extension - photo (.jpg .png .webp .heic), video (.mp4 .mov),
+        apk 600 MB) or bytes (up to 50 MB); `name` keeps the extension - photo (.jpg .png .webp .heic), video (.mp4 .mov),
         document (.pdf .txt .csv .md .json .docx .xlsx .zip) or .apk."""
         import base64
         import os
@@ -375,7 +430,7 @@ class Clousd:
     def _upload_form(self, path: str, name: str, f: Any, form: Dict[str, str]) -> Dict[str, Any]:
         files = {k: (None, v) for k, v in form.items()}
         files["file"] = (name, f)
-        return self.request("POST", path, files=files, timeout=1800)
+        return self.request("POST", path, files=files, timeout=1800, again=True)
 
     # -- your apps (APKs you uploaded; there is no catalog of other people's apps) ------------------------------
     def apps(self) -> List[Dict[str, Any]]:
@@ -383,11 +438,11 @@ class Clousd:
         return self.request("GET", "apps").get("apps", [])
 
     def upload_app(self, path: str) -> Dict[str, Any]:
-        """Upload your APK once (up to 300 MB) and get its id; install it later with install_app(). The file is checked
+        """Upload your APK once (up to 600 MB) and get its id; install it later with install_app(). The file is checked
         first - a real Android app, 64-bit ARM code, not a root or system tool - and refused with the reason otherwise."""
         import os
         with open(path, "rb") as f:
-            return self.request("POST", "apps", files={"file": (os.path.basename(str(path)), f)}, timeout=1800).get("app", {})
+            return self.request("POST", "apps", files={"file": (os.path.basename(str(path)), f)}, timeout=1800, again=True).get("app", {})
 
     def install_app(self, app_id: int, devices: List[Any]) -> Dict[str, Any]:
         """Install one of your apps on running phones; per phone {ok, job} (follow with job()) or {ok: False, message}."""
@@ -433,7 +488,7 @@ class Job:
 
     def refresh(self) -> "Job":
         if self.id:
-            self.data = self.client.request("GET", f"jobs/{self.id}").get("job", self.data)
+            self.data = self.client.request("GET", f"jobs/{_id(self.id, 'job')}").get("job", self.data)
         return self
 
     def wait(self, timeout: float = 900, every: float = 3.0, raise_on_fail: bool = True) -> "Job":
@@ -479,7 +534,7 @@ class Run:
 
     def refresh(self) -> "Run":
         if self.id:
-            self.data = self.client.request("GET", f"runs/{self.id}").get("run", self.data)
+            self.data = self.client.request("GET", f"runs/{_id(self.id, 'run')}").get("run", self.data)
         return self
 
     def wait(self, timeout: float = 1800, every: float = 3.0) -> "Run":
@@ -499,7 +554,7 @@ class Run:
     def events(self, since: int = 0) -> Iterator[Dict[str, Any]]:
         """Live events of a one-phone run, as they happen: {n, event, data} with event status | step | plan | card |
         answer | message | log | end. Ends after `end` (the run has finished). Start from `since` to resume."""
-        url = self.client.base_url + f"/runs/{self.id}/events"
+        url = self.client.base_url + f"/runs/{_id(self.id, 'run')}/events"
         last = since
         for attempt in range(20):
             try:
@@ -541,10 +596,10 @@ class Run:
 
     def trajectory(self) -> List[Dict[str, Any]]:
         """Every step: goal, action, result and whether a screenshot was kept (step_image(n))."""
-        return self.client.request("GET", f"runs/{self.id}/trajectory").get("steps", [])
+        return self.client.request("GET", f"runs/{_id(self.id, 'run')}/trajectory").get("steps", [])
 
     def step_image(self, n: int) -> bytes:
-        return self.client.request("GET", f"runs/{self.id}/steps/{int(n)}.jpg", raw=True)
+        return self.client.request("GET", f"runs/{_id(self.id, 'run')}/steps/{int(n)}.jpg", raw=True)
 
     def reply(self, answer: Optional[str] = None, allow: Optional[bool] = None) -> "Run":
         """Answer the run's card: a question (`answer` - text or one of card["options"]) or a permission (`allow`)."""
@@ -556,16 +611,16 @@ class Run:
             body["allow" if allow else "decline"] = True
         else:
             body["answer"] = answer or ""
-        self.client.request("POST", f"runs/{self.id}/answer", json=body)
+        self.client.request("POST", f"runs/{_id(self.id, 'run')}/answer", json=body)
         return self.refresh()
 
     def message(self, text: str) -> "Run":
         """Tell the running agent something; it reads it before its next step."""
-        self.client.request("POST", f"runs/{self.id}/message", json={"text": text})
+        self.client.request("POST", f"runs/{_id(self.id, 'run')}/message", json={"text": text})
         return self
 
     def cancel(self) -> "Run":
-        self.client.request("POST", f"runs/{self.id}/cancel", json={})
+        self.client.request("POST", f"runs/{_id(self.id, 'run')}/cancel", json={})
         return self.refresh()
 
     def __repr__(self) -> str:
@@ -580,7 +635,7 @@ class Device:
         self._size: Optional[tuple] = None
 
     def _p(self, sub: str = "") -> str:
-        return f"devices/{self.name}" + ("/" + sub if sub else "")
+        return f"devices/{_id(self.name, 'device')}" + ("/" + sub if sub else "")
 
     # -- state -------------------------------------------------------------------------------------------------
     def refresh(self) -> Dict[str, Any]:
@@ -599,10 +654,10 @@ class Device:
         return (self.data or self.refresh()).get("state", "")
 
     def start(self, wait: bool = True, timeout: float = 900) -> Job:
-        return self.client._job(self.client.request("POST", self._p("start")), wait, timeout)
+        return self.client._job(self.client.request("POST", self._p("start"), again=True), wait, timeout)
 
     def stop(self, wait: bool = True, timeout: float = 300) -> Job:
-        return self.client._job(self.client.request("POST", self._p("stop")), wait, timeout)
+        return self.client._job(self.client.request("POST", self._p("stop"), again=True), wait, timeout)
 
     def restart(self, wait: bool = True, timeout: float = 900) -> Job:
         return self.client._job(self.client.request("POST", self._p("restart")), wait, timeout)
@@ -618,9 +673,9 @@ class Device:
         On an account that has never paid the phone is always deleted at once."""
         return self.client.request("DELETE", self._p(), params={"forever": "1"} if forever else None)
 
-    def logs(self) -> Any:
-        """Recent logcat lines."""
-        return self.client.request("GET", self._p("logs"))
+    def logs(self, lines: int = 60) -> Any:
+        """Recent logcat lines: {lines: [...]} (the last `lines`, up to 2000)."""
+        return self.client.request("GET", self._p("logs"), params={"lines": int(lines)})
 
     # -- look --------------------------------------------------------------------------------------------------
     def screenshot(self, width: Optional[int] = None) -> bytes:
@@ -673,7 +728,7 @@ class Device:
     # -- act ---------------------------------------------------------------------------------------------------
     def action(self, op: str, timeout: Optional[float] = None, **kw: Any) -> Dict[str, Any]:
         """Low-level: POST /devices/{name}/action {op, …}."""
-        return self.client.request("POST", self._p("action"), json={"op": op, **kw}, timeout=timeout)
+        return self.client.request("POST", self._p("action"), json={"op": op, **kw}, timeout=timeout, again=op in _READ_OPS)
 
     def tap(self, x: int, y: int) -> str:
         return self.action("tap", x=int(x), y=int(y)).get("output", "")
@@ -748,6 +803,14 @@ class Device:
     def adb_enable(self, allow_ips: List[str], ttl_hours: int = 24) -> Dict[str, Any]:
         """Enable ADB access to the device for these IPs/CIDRs (also unlocks shell/push); returns host, port, code."""
         return self.client.request("POST", self._p("adb"), json={"ttl_hours": ttl_hours, "allow_ips": allow_ips})
+
+    def adb_status(self) -> Dict[str, Any]:
+        """ADB access now: enabled, host, port, expires, allow_ips, sessions (the code is shown only by adb_enable)."""
+        return self.client.request("GET", self._p("adb"))
+
+    def adb_disable(self) -> Dict[str, Any]:
+        """Turn ADB access off: open connections are closed, the code stops working."""
+        return self.client.request("DELETE", self._p("adb"))
 
     # -- small tools: long press, clipboard, notifications, intents, app info, crashes, health ------------------
     def _data(self, op: str, **kw: Any) -> Any:
