@@ -447,13 +447,20 @@ def _physical_price(c: Clousd) -> str:
     return f"see {SITE}/pricing/"
 
 
+def _connecting(row: Dict[str, Any]) -> bool:
+    """A phone that runs but has not got its internet yet: an exit is chosen for it and is being connected (the first
+    minute of a new phone, or a change of exit)."""
+    return row.get("state") == "running" and str((row.get("exit") or {}).get("type") or "none") == "none" and bool(row.get("proxy_id"))
+
+
 def _state_next(row: Dict[str, Any]) -> str:
     st = str(row.get("state") or "")
     if st == "running":
         if str((row.get("exit") or {}).get("type") or "") == "none":
             if row.get("proxy_id"):
-                return ("running; an exit is chosen but not connected yet: it is still switching (a minute or two), or the balance has "
-                        "no money for its traffic (see account)")
+                return ("running, and its internet is still being connected (up to a minute or two for a new phone or a new exit): call "
+                        "devices op=status wait_seconds=50 again. If it stays like this, the balance has no money for the exit's "
+                        "traffic (see account)")
             return "running, but it has no internet: give it an exit with device_network op=set"
         return "ready: observe it"
     if st == "starting":
@@ -501,7 +508,7 @@ def devices(op: Annotated[str, Field(description="list (default) | status | tras
                     if e.status != 404:
                         raise
                     row = {**next((x for x in _phones() if x["name"] == name), {"name": name}), "state": "starting"}
-                if row.get("state") != "starting" or time.time() + 4 > end:
+                if (row.get("state") != "starting" and not _connecting(row)) or time.time() + 4 > end:
                     break
                 time.sleep(4)
             return {"device": _row(row), "next": _state_next(row)}
@@ -524,22 +531,27 @@ def _created(c: Clousd, ds: List[Any], wait_seconds: int) -> List[Dict[str, Any]
     """Rows of the phones just made, after waiting (together) for them to leave "starting"."""
     end = time.time() + max(0, min(int(wait_seconds or 0), WAIT_MAX))
     state: Dict[str, Dict[str, Any]] = {}
+    def ready(name: str) -> bool:
+        got = state.get(name) or {}
+        return got.get("state") in ("running", "error", "stopped") and not _connecting(got)
+
     while True:
         for d in ds:
-            if state.get(d.name, {}).get("state") in ("running", "error", "stopped"):
+            if ready(d.name):
                 continue
             try:
                 state[d.name] = d.refresh() or {}
             except ClousdError as e:   # the list does not know a phone in its first seconds
                 if e.status != 404:
                     raise
-        if all(state.get(d.name, {}).get("state") in ("running", "error", "stopped") for d in ds) or time.time() + 5 > end:
+        if all(ready(d.name) for d in ds) or time.time() + 5 > end:
             break
         time.sleep(5)
     rows = []
     for d in ds:
         got = state.get(d.name) or {}
-        row: Dict[str, Any] = {"device": d.name, "state": got.get("state") or "starting", "watch": _watch(d.data.get("ext_id") or _ext.get((_kh(), d.name)))}
+        row: Dict[str, Any] = {"device": d.name, "state": "starting" if _connecting(got) else (got.get("state") or "starting"),
+                               "watch": _watch(d.data.get("ext_id") or _ext.get((_kh(), d.name)))}
         if d.data.get("label"):
             row["label"] = d.data["label"]
         for k in ("label", "number", "android", "exit"):
