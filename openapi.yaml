@@ -547,7 +547,8 @@ paths:
         Returns a short-lived ticket for one phone and a ready embed_url: put it into an iframe and your user sees the
         live screen. Your API key never reaches the browser - make the ticket on your server for each viewer. A read key
         is enough. The ticket opens only the screen of this phone (no files, no settings, no other phone) and stops
-        working at expires; an open player then reports "expired" and takes a new ticket. Cloud phones only.
+        working at expires; an open player then reports "expired" and takes a new ticket. A physical phone takes the
+        same ticket when the device has live_video (409 no_live_video otherwise); its ticket ends with the rental.
       parameters: [{ name: ttl, in: query, schema: { type: integer, minimum: 60, maximum: 3600, default: 600 }, description: "seconds the ticket lives" }]
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/StreamTicket" } } } }
