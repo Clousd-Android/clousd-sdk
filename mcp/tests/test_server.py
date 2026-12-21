@@ -38,6 +38,7 @@ class Fake(BaseHTTPRequestHandler):
     calls = []          # (key letter, method, path, body)
     seq = {}
     slow = 0.0
+    plan = False        # Always-on of the phone
     made = []           # phones created in this test
     poor = False        # the account has no money
     W = {"a": 720, "b": 1080}
@@ -86,6 +87,13 @@ class Fake(BaseHTTPRequestHandler):
                                     "proxy": {"id": 6}, "check": {"ok": True, "ip": "203.0.113.9"}, "devices": {}})
         if p.endswith("/network") or p.endswith("/network/rotate"):
             return self._send(200, {"ok": True, "network": {"type": "residential", "country": "US"}, "proxy_id": 5})
+        if p.endswith("/always_on"):
+            if self.command == "POST":
+                Fake.plan = bool(body.get("on"))
+                return self._send(200, {"ok": True, "device": dev, "always_on": Fake.plan, "until": "2027-01-20T00:00:00Z" if Fake.plan else None, "charged": "$20.00", "days": 30, "free_slots": 0})
+            return self._send(200, {"ok": True, "device": dev, "always_on": Fake.plan, "price": "$20.00", "price_cents": 2000, "days": 30, "free_slots": 0})
+        if p.endswith("/transfer"):
+            return self._send(200, {"ok": True, "transferred": True, "message": "Device transferred to bob@example.com."})
         if p.endswith("/adb"):
             return self._send(200, {"ok": True, "host": "adb.example", "port": 5555, "code": "123456", "connect": "adb connect adb.example:5555",
                                     "login": "adb -s adb.example:5555 shell clousd-login 123456"})
@@ -142,7 +150,7 @@ def sent(who=None, method=None):
 
 class Base(unittest.TestCase):
     def setUp(self):
-        Fake.calls, Fake.seq, Fake.slow, Fake.made, Fake.poor = [], {}, 0.0, [], False
+        Fake.calls, Fake.seq, Fake.slow, Fake.made, Fake.poor, Fake.plan = [], {}, 0.0, [], False, False
         for t in (S._clients, S._phones_of, S._screens):
             t._d.clear()
 
@@ -172,7 +180,7 @@ class Tools(Base):
         self.assertFalse(S.RUN_ON)
         self.assertIn("run", names)                                 # it answers "coming soon"
         self.assertEqual(names & set(S.RUN_ONLY), set())            # what only works with it is not offered
-        for need in ("options", "device_create", "device_network", "proxies", "adb", "shell", "observe", "act", "library", "apps"):
+        for need in ("options", "device_create", "device_network", "device_plan", "proxies", "adb", "shell", "observe", "act", "library", "apps"):
             self.assertIn(need, names)
         r = S.run("open settings", "1")
         self.assertIn("soon", r["notice"])
@@ -237,6 +245,31 @@ class Tools(Base):
         S._phones_of.put(S._kh(), [{"name": "p1", "label": "shop"}, {"name": "p2", "label": "Shop"}])
         r = S.device_power("stop", "shop")
         self.assertIn("p1, p2", r["error"])                            # never a guess between them
+
+    def test_always_on_needs_the_price(self):
+        self.assertEqual(S.device_plan("1")["price"], "$20.00")
+        self.assertIn("$20.00", S.device_plan("1", "always_on")["error"])
+        self.assertIn("error", S.device_plan("1", "always_on", confirm="yes"))
+        self.assertEqual(sent(method="POST"), [])
+        r = S.device_plan("1", "always_on", confirm="$20.00")
+        self.assertEqual((r["always_on"], sent(method="POST")[-1][3]["on"]), (True, True))
+        self.assertIn("already", S.device_plan("1", "always_on")["result"])
+        S.device_plan("1", "by_minute")
+        self.assertEqual(sent(method="POST")[-1][3]["on"], False)
+
+    def test_transfer_needs_the_label_and_an_email(self):
+        self.assertIn("error", S.device_erase("transfer", "1", "yes", to="bob@example.com"))
+        self.assertIn("email", S.device_erase("transfer", "1", "Phone #1")["error"])
+        self.assertEqual(sent(method="POST"), [])
+        r = S.device_erase("transfer", "1", "Phone #1", to="bob@example.com")
+        self.assertEqual(sent(method="POST")[-1][2:], ("/v1/devices/deva/transfer", {"to": "bob@example.com"}))
+        self.assertTrue(r["transferred"])
+
+    def test_watch_link_comes_from_the_api(self):
+        S._phones_of.put(S._kh(), [{"name": "p1", "label": "a", "url": "https://clousd.com/app/device.php?id=dev_1"}, {"name": "p2", "label": "b", "url": "https://evil.example/x"}])
+        rows = [S._row(x) for x in S._phones()]
+        self.assertEqual(rows[0]["watch"], "https://clousd.com/app/device.php?id=dev_1")
+        self.assertEqual(rows[1]["watch"], "https://clousd.com/app/devices.php")       # only our own site is ever shown as the phone's page
 
     def test_adb(self):
         self.assertIn("allow_ips", S.adb("enable", "1")["error"])

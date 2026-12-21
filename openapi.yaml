@@ -539,6 +539,39 @@ paths:
       requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { label: { type: string, maxLength: 40 } } } } } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { type: object, properties: { label: { type: string }, own_label: { type: [string, "null"] } } } } } }
+  /devices/{name}/always_on:
+    parameters: [{ $ref: "#/components/parameters/name" }]
+    get:
+      summary: How a cloud phone is paid now, and what Always-on would cost
+      description: >-
+        Always-on is a fixed price per period (days) instead of per-minute charges: the phone runs day and night. price is
+        what turning it on costs now; 0 means the account has a paid slot free. Traffic through a Clousd exit is billed by
+        the GB either way. A physical phone is rented by the period already (400 not_applicable).
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { device: { type: string }, always_on: { type: boolean }, until: { type: [string, "null"] }, price: { type: string }, price_cents: { type: integer }, days: { type: integer }, free_slots: { type: integer } } } } } }
+    post:
+      summary: Turn Always-on on or off for a phone
+      description: >-
+        on=true takes a free slot of the account or buys one from the balance at once (402 insufficient_funds with
+        need_cents when the balance is short); it renews from the balance. on=false returns the phone to per-minute billing;
+        the slot stays free for another phone until its date.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [on], properties: { on: { type: boolean } } } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { device: { type: string }, always_on: { type: boolean }, until: { type: [string, "null"] }, charged: { type: string }, charged_cents: { type: integer } } } } } }
+        "402": { $ref: "#/components/responses/Error" }
+  /devices/{name}/transfer:
+    post:
+      summary: Give a phone to another Clousd account with everything on it
+      description: >-
+        The phone leaves this account: its API keys, ADB access, schedules and own proxy here are dropped, and it arrives
+        stopped at the receiving account. It cannot be taken back from this side. Refused (409 not_transferred, with the
+        reason) for a rented physical phone, a free trial or a disposable phone, and while the phone is starting or stopping.
+        The owner of the account gets an email. A key limited to some phones cannot transfer (403).
+      parameters: [{ $ref: "#/components/parameters/name" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [to], properties: { to: { type: string, description: "email of the receiving account" } } } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { transferred: { type: boolean }, device: { type: string }, message: { type: string } } } } } }
+        "409": { $ref: "#/components/responses/Error" }
   /balance:
     get:
       summary: The account's money - balance, spend per day, hours left, renewals and warnings to show the user

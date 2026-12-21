@@ -120,6 +120,7 @@ phone.act("tap", seq=obs["seq"], x=540, y=1200, settle=True)
 | `app_info(pkg)`, `crashes(pkg)`, `health()`, `screenrecord(seconds)` | `act(op, settle, seq, ...)`, `clipboard_set(text)` | |
 | `c.devices()`, `c.find("Phone #3")`, `c.balance()` | `device.rename(...)`, `c.create_device(...)` | `device.network()`, `c.proxies()`, `c.bind_proxy(id, phones)` |
 | `c.android_versions()`, `c.network_options()` | `device.set_network(...)`, `device.rotate_ip()` | `device.adb_enable(ips)`, `adb_status()`, `adb_disable()` |
+| `device.always_on()`, `always_on(True / False)` | `device.transfer("email")` | every device has `data["url"]` - its page in the dashboard |
 | `device.logs(lines)` | `device.shell(...)`, `device.push(...)` (ADB open for your IP) | `c.add_proxy(...)`, `c.check_proxy(id)` |
 
 A device has a `kind`: `"cloud"` or `"physical"`. Where the account has physical phones,

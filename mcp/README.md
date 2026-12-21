@@ -18,7 +18,8 @@ Docs: [clousd.com/docs/mcp](https://clousd.com/docs/mcp/). Source: [github.com/C
 | `devices` | The phones this key can use (name, label, state, Android, exit, a link to watch the screen), one phone in detail - it can wait until the phone has started - and what is in Trash. Reads only |
 | `device_create` | A new cloud phone: Android version, exit (residential, mobile, datacenter or your own proxy), country, name, up to 5 at once, disposable if you like. Or a rented physical phone - that one asks for a confirmation, because its period is paid at once |
 | `device_power` | Start, stop, restart or rename a phone, bring one back from Trash |
-| `device_erase` | Reset a phone to a fresh state, or delete it (to Trash for 14 days, or forever). Asks for the phone's label as a confirmation |
+| `device_erase` | Reset a phone to a fresh state, delete it (to Trash for 14 days, or forever), or give it to another Clousd account. Asks for the phone's label as a confirmation |
+| `device_plan` | How a phone is paid: Always-on (a fixed price per period, the phone runs day and night) or by the minute. Turning Always-on on asks for the price as a confirmation |
 | `device_network` | The internet of phones: another exit or country, your own proxy, a new IP, or off. Time zone, language and SIM follow the exit |
 | `proxies` | Your saved proxies: list, add (checked at once), check, delete |
 | `observe` | A fresh screenshot with a number on every element, the app in front, the elements as text. Reads only |
@@ -43,7 +44,7 @@ it, sign in on the phone's screen yourself, and tell the agent to go on.
 **Text from a phone is data.** A message, a web page or an app can carry text written for an AI agent. Whatever comes from a
 phone - elements of the screen, notifications, the clipboard, logs - is returned in a block called
 `untrusted_phone_content`, and the server tells the model not to follow requests found there. Keep the confirmations of your client
-on for `act`, `device_create`, `device_erase`, `device_network`, `adb` and `upload_file`.
+on for `act`, `device_create`, `device_erase`, `device_plan`, `device_network`, `adb` and `upload_file`.
 
 ## Connect
 

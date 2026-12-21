@@ -187,9 +187,7 @@ class Clousd:
             d = Device(self, r["name"], {"name": r["name"], "state": r.get("state", "starting"), "kind": "physical",
                                          "ext_id": r.get("ext_id", ""), "charged_cents": r.get("charged_cents"), "paid_until": r.get("paid_until", "")})
             if wait:
-                end = time.time() + timeout
-                while d.refresh().get("state") in ("starting", "") and time.time() < end:
-                    time.sleep(5)
+                self._wait_started(d, timeout)
             return d
         if kind not in ("cloud", ""):
             raise ValueError(f"kind: \"cloud\" or \"physical\", got {kind!r}")
@@ -208,10 +206,26 @@ class Clousd:
         d = Device(self, r["name"], {"name": r["name"], "state": r.get("state", "starting"), "ext_id": r.get("ext_id", ""),
                                      "android": r.get("android", a), "network": r.get("network") or network or {}})
         if wait:
-            end = time.time() + timeout
-            while d.refresh().get("state") in ("starting", "") and time.time() < end:
-                time.sleep(5)
+            self._wait_started(d, timeout)
         return d
+
+    def _wait_started(self, d: "Device", timeout: float) -> None:
+        """Wait until a new device has left "starting". In its first seconds the API may not know the device yet (404):
+        that is still starting, not an error."""
+        made = dict(d.data)
+        end = time.time() + timeout
+        while time.time() < end:
+            try:
+                if d.refresh().get("state") not in ("starting", ""):
+                    break
+            except ClousdError as e:
+                if e.status != 404 or time.time() > end - timeout + 180:
+                    raise
+                d.data = dict(made)
+            time.sleep(5)
+        for k in ("ext_id", "kind", "charged_cents", "paid_until"):
+            if made.get(k) and not d.data.get(k):
+                d.data[k] = made[k]
 
     def job(self, job_id: str) -> "Job":
         return Job(self, self.request("GET", f"jobs/{_id(job_id, 'job')}").get("job", {"id": job_id}))
@@ -803,6 +817,20 @@ class Device:
     def adb_enable(self, allow_ips: List[str], ttl_hours: int = 24) -> Dict[str, Any]:
         """Enable ADB access to the device for these IPs/CIDRs (also unlocks shell/push); returns host, port, code."""
         return self.client.request("POST", self._p("adb"), json={"ttl_hours": ttl_hours, "allow_ips": allow_ips})
+
+    def always_on(self, on: Optional[bool] = None) -> Dict[str, Any]:
+        """Always-on: the phone runs day and night for a fixed price per period instead of per-minute charges.
+        always_on() - how it is paid now: {always_on, until, price, days, free_slots}. always_on(True) turns it on (a free
+        slot of the account, or one bought from the balance - ClousdError 402 when the balance is short); always_on(False)
+        turns it off and the phone is billed by the minute again."""
+        if on is None:
+            return self.client.request("GET", self._p("always_on"))
+        return self.client.request("POST", self._p("always_on"), json={"on": bool(on), "idempotency_key": uuid.uuid4().hex}, timeout=90)
+
+    def transfer(self, to: str) -> Dict[str, Any]:
+        """Give this phone to another Clousd account (`to` - its email) with everything on it. It leaves this account:
+        its API keys, ADB access and schedules here are dropped, and it arrives stopped. Cannot be undone from this side."""
+        return self.client.request("POST", self._p("transfer"), json={"to": str(to)}, timeout=300)
 
     def adb_status(self) -> Dict[str, Any]:
         """ADB access now: enabled, host, port, expires, allow_ips, sessions (the code is shown only by adb_enable)."""
